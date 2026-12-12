@@ -1,0 +1,60 @@
+<Window x:Class="OrbitProxy.MainWindow" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" Title="Orbit Proxy" Width="570" Height="720"
+        MinWidth="470" MinHeight="545" Background="#F1F4F7" FontFamily="Segoe UI" FontSize="14"
+        Foreground="#192E43" WindowStartupLocation="CenterScreen" Language="ru-RU">
+  <Window.Resources>
+    <Style TargetType="TextBlock"><Setter Property="TextWrapping" Value="Wrap"/></Style>
+    <Style TargetType="Label"><Setter Property="Padding" Value="0,8,0,4"/><Setter Property="Foreground" Value="#405569"/></Style>
+    <Style TargetType="TextBox"><Setter Property="Padding" Value="8,5"/><Setter Property="BorderBrush" Value="#ACBAC6"/></Style>
+    <Style TargetType="Button">
+      <Setter Property="Background" Value="#E2EAF0"/><Setter Property="Foreground" Value="#18394A"/>
+      <Setter Property="Padding" Value="16,9"/><Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Button">
+        <Border x:Name="Surface" Background="{TemplateBinding Background}" Padding="{TemplateBinding Padding}" CornerRadius="6">
+          <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" RecognizesAccessKey="True"/>
+        </Border>
+        <ControlTemplate.Triggers>
+          <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Surface" Property="Opacity" Value=".86"/></Trigger>
+          <Trigger Property="IsEnabled" Value="False"><Setter TargetName="Surface" Property="Opacity" Value=".48"/></Trigger>
+        </ControlTemplate.Triggers>
+      </ControlTemplate></Setter.Value></Setter>
+    </Style>
+  </Window.Resources>
+  <ScrollViewer VerticalScrollBarVisibility="Auto"><StackPanel Margin="28,22">
+    <TextBlock Text="Orbit Proxy" FontSize="30" FontWeight="SemiBold" Margin="0,0,0,16"/>
+    <Border CornerRadius="10" Background="#19364A" Padding="20,15"><StackPanel>
+      <TextBlock Text="Соединение Windows" Foreground="#C6DAE3"/>
+      <TextBlock x:Name="Status" Text="Отключено" Foreground="White" FontSize="21" FontWeight="SemiBold" Margin="0,3,0,0"/>
+    </StackPanel></Border>
+    <Border Background="White" Padding="20,14,20,18" CornerRadius="10" Margin="0,12,0,0"><StackPanel>
+      <TextBlock Text="Профиль прокси" FontSize="19" FontWeight="SemiBold"/>
+      <StackPanel x:Name="Fields">
+        <Label Content="_Протокол" Target="{Binding ElementName=Kind}"/>
+        <ComboBox x:Name="Kind" SelectedIndex="0" Padding="6" SelectionChanged="ProtocolChanged">
+          <ComboBoxItem>SOCKS5</ComboBoxItem><ComboBoxItem>HTTP</ComboBoxItem><ComboBoxItem>HTTPS</ComboBoxItem>
+        </ComboBox>
+        <Grid><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="96"/></Grid.ColumnDefinitions>
+          <StackPanel Margin="0,0,10,0"><Label Content="_Сервер" Target="{Binding ElementName=Host}"/>
+            <TextBox x:Name="Host" ToolTip="Доменное имя или IP-адрес"/></StackPanel>
+          <StackPanel Grid.Column="1"><Label Content="П_орт" Target="{Binding ElementName=Port}"/>
+            <TextBox x:Name="Port" Text="1080" MaxLength="5"/></StackPanel>
+        </Grid>
+        <Grid><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition/></Grid.ColumnDefinitions>
+          <StackPanel Margin="0,0,10,0"><Label Content="_Логин" Target="{Binding ElementName=User}"/>
+            <TextBox x:Name="User"/></StackPanel>
+          <StackPanel Grid.Column="1"><Label Content="Па_роль" Target="{Binding ElementName=Secret}"/>
+            <PasswordBox x:Name="Secret" Padding="8,5" BorderBrush="#ACBAC6"/></StackPanel>
+        </Grid>
+        <TextBlock Text="Если авторизация не требуется, оставь логин и пароль пустыми." Foreground="#586D7C" FontSize="12" Margin="0,6"/>
+      </StackPanel>
+      <StackPanel Orientation="Horizontal" Margin="0,8,0,0">
+        <Button x:Name="Toggle" Content="Подключить" Click="ToggleClick" Background="#006D69" Foreground="White" FontWeight="SemiBold"/>
+        <Button x:Name="SaveButton" Content="Сохранить" Click="SaveClick" Margin="8,0,0,0"/>
+      </StackPanel>
+    </StackPanel></Border>
+    <TextBlock x:Name="Coverage" Foreground="#405569" Margin="2,12,2,0"/>
+    <TextBlock Text="DNS через прокси · Cloudflare. Закрытие окна отключает туннель." FontSize="12" Foreground="#586D7C" Margin="2,4"/>
+    <TextBlock x:Name="Notice" FontWeight="SemiBold" Margin="2,8,2,0" AutomationProperties.LiveSetting="Polite"/>
+    <Expander Header="Журнал" Margin="0,8,0,0"><TextBox x:Name="Log" IsReadOnly="True" Height="100" Margin="0,6,0,0" FontSize="12" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto"/></Expander>
+  </StackPanel></ScrollViewer>
+</Window>
