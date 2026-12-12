@@ -1,12 +1,16 @@
 using System;
+using System.Collections.Generic;
+using System.Collections.ObjectModel;
 using System.Linq;
 using System.Net;
 using System.Net.Http;
 using System.Net.Sockets;
+using System.Security.Cryptography;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Data;
 
 namespace OrbitProxy;
 
@@ -14,11 +18,20 @@ public partial class MainWindow : Window
 {
     private Tunnel? tunnel;
     private CancellationTokenSource? attempt;
+    private readonly ObservableCollection<ConnectionRow> rows = new();
+    private readonly Dictionary<string, ConnectionRow> byId = new();
+    private bool monitoring;
+    private bool feedUnavailable;
     private string Protocol => ((ComboBoxItem)Kind.SelectedItem).Content.ToString()!;
 
     public MainWindow()
     {
         InitializeComponent();
+        Connections.ItemsSource = rows;
+        var view = CollectionViewSource.GetDefaultView(rows);
+        view.Filter = MatchesSearch;
+        if (view is System.ComponentModel.ICollectionViewLiveShaping { CanChangeLiveSorting: true } sorting)
+            sorting.IsLiveSorting = true;
         try {
             if (Profile.Load() is {} p) {
                 Kind.SelectedIndex = p.Type switch { "HTTP" => 1, "HTTPS" => 2, _ => 0 };
@@ -26,7 +39,70 @@ public partial class MainWindow : Window
             }
         } catch (Exception e) { Notice.Text = "Не удалось прочитать профиль. " + e.Message; }
         UpdateCoverage();
+        UpdateEmptyState();
         Closed += (_, _) => Stop();
+    }
+    private void ProfileClick(object sender, RoutedEventArgs e)
+    {
+        Pages.SelectedIndex = 1;
+        Host.Focus();
+    }
+    private bool MatchesSearch(object item)
+    {
+        var row = (ConnectionRow)item;
+        var query = Search.Text.Trim();
+        return row.ProcessName.Contains(query, StringComparison.OrdinalIgnoreCase)
+            || row.Target.Contains(query, StringComparison.OrdinalIgnoreCase)
+            || row.Network.Contains(query, StringComparison.OrdinalIgnoreCase);
+    }
+    private void FilterChanged(object sender, TextChangedEventArgs e)
+    {
+        if (EmptyPanel == null) return;
+        CollectionViewSource.GetDefaultView(rows).Refresh();
+        UpdateEmptyState();
+    }
+    private void UpdateEmptyState()
+    {
+        int count = Connections.Items.Count;
+        CountText.Text = count == rows.Count ? $"{count}" : $"{count} из {rows.Count}";
+        EmptyPanel.Visibility = count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        EmptyText.Text = feedUnavailable ? "Нет данных от сетевого модуля" :
+            !monitoring ? (attempt == null ? "Туннель отключён" : "Подключение…") :
+            rows.Count == 0 ? "Пока нет активных соединений" : "Совпадений не найдено";
+        OpenProfile.Visibility = attempt == null ? Visibility.Visible : Visibility.Collapsed;
+    }
+    private void ApplySnapshot(Snapshot snapshot)
+    {
+        feedUnavailable = false;
+        var seen = new HashSet<string>();
+        var changes = new List<string>();
+        foreach (var item in snapshot.Connections ?? []) {
+            if (!seen.Add(item.Id)) continue;
+            if (byId.TryGetValue(item.Id, out var existing)) existing.Update(item);
+            else {
+                var row = new ConnectionRow(item);
+                byId.Add(row.Id, row);
+                rows.Add(row);
+                changes.Add($"Открыто  {row.ProcessName} → {row.Target}  {row.Network}");
+            }
+        }
+        for (int i = rows.Count - 1; i >= 0; i--) {
+            if (seen.Contains(rows[i].Id)) continue;
+            changes.Add($"Закрыто  {rows[i].ProcessName} → {rows[i].Target}");
+            byId.Remove(rows[i].Id);
+            rows.RemoveAt(i);
+        }
+        Totals.Text = $"За сеанс   ↑ {ConnectionRow.FormatSize(snapshot.UploadTotal)}    ↓ {ConnectionRow.FormatSize(snapshot.DownloadTotal)}";
+        if (changes.Count > 0) AddLogLines(changes);
+        UpdateEmptyState();
+    }
+    private void FeedUnavailable()
+    {
+        if (feedUnavailable) return;
+        rows.Clear(); byId.Clear(); Totals.Text = "";
+        feedUnavailable = true;
+        AddLog("Монитор соединений временно недоступен.");
+        UpdateEmptyState();
     }
     private void ProtocolChanged(object sender, SelectionChangedEventArgs e)
     {
@@ -98,6 +174,9 @@ public partial class MainWindow : Window
     private async void ToggleClick(object sender, RoutedEventArgs e)
     {
         if (attempt != null) { Stop(); return; }
+        if (string.IsNullOrWhiteSpace(Host.Text) && Pages.SelectedIndex == 0) {
+            ProfileClick(sender, e); return;
+        }
         using var session = new CancellationTokenSource();
         attempt = session;
         try {
@@ -105,6 +184,7 @@ public partial class MainWindow : Window
             p.Save();
             Fields.IsEnabled = SaveButton.IsEnabled = false;
             Toggle.Content = "Отменить"; Status.Text = "Проверка сервера…"; Notice.Text = "";
+            UpdateEmptyState();
             session.CancelAfter(TimeSpan.FromSeconds(20));
             var endpoint = await ReachableEndpoint(p, session.Token);
             Status.Text = "Проверка DNS через прокси…";
@@ -112,9 +192,12 @@ public partial class MainWindow : Window
             session.Token.ThrowIfCancellationRequested();
             Status.Text = "Запуск туннеля…";
             var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var controller = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var monitorSecret = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
             var core = new Tunnel();
             tunnel = core;
-            core.Start(p.Configuration(endpoint), line => {
+            core.Start(p.Configuration(endpoint, monitorSecret), line => {
+                if (ConnectionMonitor.ListeningPort(line) is int port) controller.TrySetResult(port);
                 if (line.Contains("sing-box started", StringComparison.OrdinalIgnoreCase)) ready.TrySetResult();
                 if (line.Contains("FATAL", StringComparison.OrdinalIgnoreCase) || line.Contains("ERROR", StringComparison.OrdinalIgnoreCase)) {
                     if (p.Password.Length > 0) line = line.Replace(p.Password, "***");
@@ -131,9 +214,13 @@ public partial class MainWindow : Window
             if (attempt != session) return;
             session.CancelAfter(Timeout.Infinite);
             Toggle.Content = "Отключить"; Status.Text = "Туннель включён";
+            Notice.Text = $"{p.Type} · {p.Host}:{p.Port}";
+            monitoring = true; Pages.SelectedIndex = 0;
+            UpdateEmptyState();
             AddLog($"Туннель включён · {p.Type} · {p.Host}");
-            // Remain cancellable until the next click or window close.
-            await Task.Delay(Timeout.Infinite, session.Token);
+            if (!controller.Task.IsCompleted) FeedUnavailable();
+            var controllerPort = await controller.Task.WaitAsync(session.Token);
+            await ConnectionMonitor.Run(controllerPort, monitorSecret, ApplySnapshot, FeedUnavailable, session.Token);
         } catch (Exception ex) {
             if (attempt != session) return;
             Stop();
@@ -156,14 +243,19 @@ public partial class MainWindow : Window
         attempt = null; active?.Cancel();
         var core = tunnel;
         tunnel = null; core?.Dispose();
+        monitoring = feedUnavailable = false;
+        rows.Clear(); byId.Clear(); Totals.Text = ""; Notice.Text = "";
         Fields.IsEnabled = SaveButton.IsEnabled = true;
         Toggle.Content = "Подключить"; Status.Text = "Отключено";
+        UpdateEmptyState();
         if (active != null) AddLog("Отключено");
     }
-    private void AddLog(string message)
+    private void AddLog(string message) => AddLogLines(new[] { message });
+    private void AddLogLines(IEnumerable<string> messages)
     {
-        var rows = Log.Text.Split('\n', StringSplitOptions.RemoveEmptyEntries).TakeLast(39);
-        Log.Text = string.Join("\n", rows.Append($"{DateTime.Now:HH:mm:ss}  {message}"));
+        var time = DateTime.Now.ToString("HH:mm:ss");
+        var previous = Log.Text.Split('\n', StringSplitOptions.RemoveEmptyEntries);
+        Log.Text = string.Join("\n", previous.Concat(messages.Select(m => $"{time}  {m}")).TakeLast(200));
         Log.ScrollToEnd();
     }
 }

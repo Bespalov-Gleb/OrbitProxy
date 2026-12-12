@@ -23,7 +23,9 @@ public sealed record Profile(string Type, string Host, int Port, string User, st
         File.Move(temp, FilePath, true);
     }
 
-    public string Configuration(IPAddress endpoint)
+    public string Configuration(IPAddress endpoint) => Configuration(endpoint, null);
+
+    public string Configuration(IPAddress endpoint, string? monitorSecret)
     {
         var proxy = new Dictionary<string, object> {
             ["type"] = Type == "SOCKS5" ? "socks" : "http", ["tag"] = "proxy",
@@ -42,7 +44,10 @@ public sealed record Profile(string Type, string Host, int Port, string User, st
                 auto_route = true, strict_route = true, stack = "mixed"
             } },
             outbounds = new[] { proxy },
-            route = new { auto_detect_interface = true, final = "proxy", rules }
+            route = new { auto_detect_interface = true, find_process = monitorSecret != null, final = "proxy", rules },
+            experimental = monitorSecret == null ? null : new {
+                clash_api = new { external_controller = "127.0.0.1:0", secret = monitorSecret }
+            }
         });
     }
 }

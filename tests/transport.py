@@ -6,11 +6,15 @@ import ipaddress
 import json
 import os
 from pathlib import Path
+import re
 import socket
 import struct
 import subprocess
 import threading
 import time
+import tempfile
+import urllib.request
+import urllib.error
 
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
@@ -98,17 +102,47 @@ def udp_roundtrip(port):
             assert client.recv(1024).endswith(b"pong")
 
 
-def check(protocol, target_port):
+def check_monitor(config, log, local_port, target_port):
+    text = log.read_text(encoding="utf-8")
+    match = re.search(r"restful api listening at (127\.0\.0\.1:\d+)", text, flags=re.I)
+    assert match, "Missing loopback controller address"
+    url = f"http://{match[1]}/connections"
+    local = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    try:
+        local.open(url, timeout=3)
+        raise AssertionError("Controller accepted an anonymous request")
+    except urllib.error.HTTPError as error:
+        assert error.code == 401
+    token = config["experimental"]["clash_api"]["secret"]
+    req = urllib.request.Request(url, headers={"Authorization": "Bearer " + token})
+    with socket.create_connection((LOCAL, local_port), timeout=4) as conn, conn.makefile("rb") as stream:
+        conn.sendall(bytes.fromhex("05 01 00"))
+        assert stream.read(2) == bytes.fromhex("05 00")
+        conn.sendall(bytes.fromhex("05 01 00 01") + socket.inet_aton(LOCAL) + struct.pack("!H", target_port))
+        assert stream.read(2) == bytes.fromhex("05 00")
+        conn.sendall(b"GET / HTTP/1.1\r\n")  # Hold the connection open while sampling it.
+        for _ in range(20):
+            with local.open(req, timeout=3) as response:
+                sample = json.load(response)
+            if any(c["metadata"]["destinationPort"] == str(target_port) for c in sample["connections"] or []):
+                return
+            time.sleep(.05)
+        raise AssertionError("Live connection missing from snapshot")
+
+
+def check(protocol, target_port, folder):
     upstream_port, local_port = free_port(), free_port()
     script = """
     Add-Type -Path (Resolve-Path dist/OrbitProxy.dll)
     $p = [OrbitProxy.Profile]::new($env:TEST_PROTOCOL,'localhost',[int]$env:TEST_PORT,'guest','local-test')
-    $p.Configuration([Net.IPAddress]::Loopback)
+    $p.Configuration([Net.IPAddress]::Loopback, 'loopback-smoke')
     """
     raw = subprocess.check_output(["pwsh", "-NoProfile", "-Command", script], cwd=ROOT,
                                   env=dict(os.environ, TEST_PROTOCOL=protocol, TEST_PORT=str(upstream_port)))
     subprocess.run([ENGINE, "check", "-c", "stdin"], input=raw, check=True)
     config = json.loads(raw)
+    log = Path(folder) / f"{protocol}.log"
+    config["log"]["output"] = str(log)
     assert config["inbounds"][0]["auto_route"] and config["inbounds"][0]["strict_route"]
     assert config["route"]["final"] == config["dns"]["servers"][0]["detour"] == "proxy"
     config["inbounds"] = [{"type": "socks", "listen": LOCAL, "listen_port": local_port}]
@@ -126,18 +160,19 @@ def check(protocol, target_port):
         assert body == b"orbit-loopback"
         if protocol == "SOCKS5":
             udp_roundtrip(local_port)
+            check_monitor(config, log, local_port, target_port)
         else:
             assert {"network": "udp", "action": "reject"} in config["route"]["rules"]
     print(f"{protocol} authenticated forwarding OK", flush=True)
 
 
 if __name__ == "__main__":
-    with http.server.ThreadingHTTPServer((LOCAL, 0), Echo) as server:
+    with http.server.ThreadingHTTPServer((LOCAL, 0), Echo) as server, tempfile.TemporaryDirectory() as folder:
         thread = threading.Thread(target=server.serve_forever)
         thread.start()
         try:
             for kind in ("SOCKS5", "HTTP", "HTTPS"):
-                check(kind, server.server_port)
+                check(kind, server.server_port, folder)
         finally:
             server.shutdown()
             thread.join()
