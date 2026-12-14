@@ -54,7 +54,7 @@
           <RowDefinition Height="8"/><RowDefinition Height="*" MinHeight="72"/></Grid.RowDefinitions>
           <DockPanel Margin="0,12">
             <StackPanel DockPanel.Dock="Right" Orientation="Horizontal"><Label Content="_Поиск" Target="{Binding ElementName=Search}" Padding="0,0,8,0" VerticalAlignment="Center"/>
-              <TextBox x:Name="Search" Width="185" ToolTip="Приложение, адрес или протокол" TextChanged="FilterChanged"/></StackPanel>
+              <TextBox x:Name="Search" Width="185" ToolTip="Приложение, адрес, маршрут или протокол" TextChanged="FilterChanged"/></StackPanel>
             <StackPanel Orientation="Horizontal" VerticalAlignment="Center"><TextBlock Text="Активные соединения" FontWeight="SemiBold" FontSize="17"/>
               <TextBlock x:Name="CountText" Text="0" Foreground="#526A75" VerticalAlignment="Center" Margin="8,0,0,0"/></StackPanel>
           </DockPanel>
@@ -64,6 +64,22 @@
               <DataGrid.Columns>
                 <DataGridTextColumn Header="Приложение" Binding="{Binding ProcessName}" Width="1.25*" MinWidth="105" ElementStyle="{StaticResource GridText}"/>
                 <DataGridTextColumn Header="Назначение" Binding="{Binding Target}" Width="2*" MinWidth="128" ElementStyle="{StaticResource GridText}"/>
+                <DataGridTextColumn Header="Маршрут" Binding="{Binding Route}" Width="96">
+                  <DataGridTextColumn.ElementStyle>
+                    <Style TargetType="TextBlock" BasedOn="{StaticResource GridText}">
+                      <Style.Triggers>
+                        <MultiDataTrigger>
+                          <MultiDataTrigger.Conditions>
+                            <Condition Binding="{Binding Route}" Value="Напрямую"/>
+                            <Condition Binding="{Binding IsSelected, RelativeSource={RelativeSource AncestorType=DataGridRow}}" Value="False"/>
+                          </MultiDataTrigger.Conditions>
+                          <Setter Property="Foreground" Value="#006B60"/>
+                          <Setter Property="FontWeight" Value="SemiBold"/>
+                        </MultiDataTrigger>
+                      </Style.Triggers>
+                    </Style>
+                  </DataGridTextColumn.ElementStyle>
+                </DataGridTextColumn>
                 <DataGridTextColumn Header="Протокол" Binding="{Binding Network}" Width="80" ElementStyle="{StaticResource GridText}"/>
                 <DataGridTextColumn Header="Начало" Binding="{Binding Started, StringFormat=HH:mm:ss}" Width="76" ElementStyle="{StaticResource GridText}"/>
                 <DataGridTextColumn Header="Отправлено" Binding="{Binding Sent}" SortMemberPath="Upload" Width="95" ElementStyle="{StaticResource GridText}"/>
@@ -82,11 +98,15 @@
           </DockPanel>
         </Grid>
       </TabItem>
-      <TabItem Header="_Профиль"><ScrollViewer VerticalScrollBarVisibility="Auto"><StackPanel Width="440" Margin="24,18" HorizontalAlignment="Left">
+      <TabItem Header="_Профиль"><ScrollViewer VerticalScrollBarVisibility="Auto"><StackPanel MaxWidth="780" Margin="24,14" HorizontalAlignment="Stretch">
+        <Grid><Grid.ColumnDefinitions><ColumnDefinition Width="1.25*"/><ColumnDefinition Width="36"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+        <StackPanel>
         <TextBlock Text="Прокси-сервер" FontSize="20" FontWeight="SemiBold"/>
         <StackPanel x:Name="Fields"><Label Content="_Протокол" Target="{Binding ElementName=Kind}"/>
           <ComboBox x:Name="Kind" SelectedIndex="0" Padding="7,5" SelectionChanged="ProtocolChanged">
-            <ComboBoxItem>SOCKS5</ComboBoxItem><ComboBoxItem>HTTP</ComboBoxItem><ComboBoxItem>HTTPS</ComboBoxItem></ComboBox>
+            <ComboBoxItem Tag="SOCKS5">SOCKS5</ComboBoxItem>
+            <ComboBoxItem Tag="HTTP">HTTP CONNECT (режим HTTPS в Proxifier)</ComboBoxItem>
+            <ComboBoxItem Tag="HTTPS">HTTPS CONNECT (TLS до прокси)</ComboBoxItem></ComboBox>
           <Grid><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="95"/></Grid.ColumnDefinitions>
             <StackPanel Margin="0,0,10,0"><Label Content="_Сервер" Target="{Binding ElementName=Host}"/><TextBox x:Name="Host" ToolTip="Доменное имя или IP-адрес"/></StackPanel>
             <StackPanel Grid.Column="1"><Label Content="П_орт" Target="{Binding ElementName=Port}"/><TextBox x:Name="Port" Text="1080" MaxLength="5"/></StackPanel>
@@ -96,10 +116,42 @@
             <StackPanel Grid.Column="1"><Label Content="Па_роль" Target="{Binding ElementName=Secret}"/><PasswordBox x:Name="Secret" Padding="8,5" BorderBrush="#A8B8C0"/></StackPanel>
           </Grid>
         </StackPanel>
-        <TextBlock Text="Если авторизация не нужна, оставьте логин и пароль пустыми." TextWrapping="Wrap" FontSize="12" Foreground="#506671" Margin="0,6"/>
-        <Button x:Name="SaveButton" Content="Сохранить" HorizontalAlignment="Left" Click="SaveClick" Margin="0,6,0,15"/>
-        <TextBlock x:Name="Coverage" TextWrapping="Wrap" FontSize="13" Foreground="#405B65"/>
-        <TextBlock Text="DNS через прокси · Cloudflare" Margin="0,5,0,0" Foreground="#405B65" FontSize="13"/>
+        <TextBlock Text="Логин и пароль нужны только для авторизации." TextWrapping="Wrap" FontSize="12" Foreground="#506671" Margin="0,6"/>
+        </StackPanel>
+        <StackPanel Grid.Column="2">
+          <TextBlock Text="Исключения" FontSize="20" FontWeight="SemiBold" Margin="0,0,0,18"/>
+          <CheckBox x:Name="BypassDomains" IsChecked="True" IsEnabled="{Binding IsEnabled, ElementName=Fields}"
+                    Content=".ru и .рф без прокси" FontWeight="SemiBold" Cursor="Hand">
+            <CheckBox.Template>
+              <ControlTemplate TargetType="CheckBox">
+                <DockPanel Background="Transparent" LastChildFill="True">
+                  <Border x:Name="Track" DockPanel.Dock="Right" Width="40" Height="22" CornerRadius="11" Background="#627681">
+                    <Ellipse x:Name="Thumb" Width="16" Height="16" Fill="White" Margin="3" HorizontalAlignment="Left"/>
+                  </Border>
+                  <ContentPresenter VerticalAlignment="Center"/>
+                </DockPanel>
+                <ControlTemplate.Triggers>
+                  <Trigger Property="IsChecked" Value="True">
+                    <Setter TargetName="Track" Property="Background" Value="#00776C"/>
+                    <Setter TargetName="Thumb" Property="HorizontalAlignment" Value="Right"/>
+                  </Trigger>
+                  <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Track" Property="Opacity" Value=".85"/></Trigger>
+                  <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value=".65"/></Trigger>
+                </ControlTemplate.Triggers>
+              </ControlTemplate>
+            </CheckBox.Template>
+          </CheckBox>
+          <TextBlock x:Name="RoutingSummary" Margin="0,8,0,14" TextWrapping="Wrap" Foreground="#405B65" LineHeight="20"/>
+          <Border BorderBrush="#D6DFE2" BorderThickness="0,1,0,0" Padding="0,12,0,0">
+            <TextBlock x:Name="Coverage" TextWrapping="Wrap" FontSize="13" Foreground="#405B65"/>
+          </Border>
+          <TextBlock Text="DNS · Cloudflare" Margin="0,5,0,0" Foreground="#405B65" FontSize="13"/>
+        </StackPanel>
+        </Grid>
+        <DockPanel Margin="0,10,0,0">
+          <Button x:Name="SaveButton" Content="Сохранить" Background="#006A60" Foreground="White" Click="SaveClick" Margin="0,0,14,0"/>
+          <TextBlock x:Name="ProfileState" VerticalAlignment="Center" Foreground="#324C59" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
+        </DockPanel>
       </StackPanel></ScrollViewer></TabItem>
     </TabControl>
   </DockPanel>

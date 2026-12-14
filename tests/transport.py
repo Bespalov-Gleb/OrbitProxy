@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import re
 import socket
+import ssl
 import struct
 import subprocess
 import threading
@@ -22,7 +23,8 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.x509.oid import NameOID
 
 ROOT = Path(__file__).resolve().parents[1]
-ENGINE = ROOT / "dist/engine/sing-box.exe"
+BUILD_DIR = Path(os.environ.get("ORBIT_TEST_DIST", ROOT / "dist")).resolve()
+ENGINE = BUILD_DIR / "engine/sing-box.exe"
 LOCAL = "127.0.0.1"
 AUTH = {"username": "guest", "password": "local-test"}
 
@@ -102,7 +104,7 @@ def udp_roundtrip(port):
             assert client.recv(1024).endswith(b"pong")
 
 
-def check_monitor(config, log, local_port, target_port):
+def monitor_reader(config, log):
     text = log.read_text(encoding="utf-8")
     match = re.search(r"restful api listening at (127\.0\.0\.1:\d+)", text, flags=re.I)
     assert match, "Missing loopback controller address"
@@ -115,30 +117,85 @@ def check_monitor(config, log, local_port, target_port):
         assert error.code == 401
     token = config["experimental"]["clash_api"]["secret"]
     req = urllib.request.Request(url, headers={"Authorization": "Bearer " + token})
+
+    def snapshot():
+        with local.open(req, timeout=3) as response:
+            return json.load(response)["connections"] or []
+    return snapshot
+
+
+def client_hello(host):
+    output = ssl.MemoryBIO()
+    client = ssl.create_default_context().wrap_bio(ssl.MemoryBIO(), output, server_hostname=host)
+    with contextlib.suppress(ssl.SSLWantReadError):
+        client.do_handshake()
+    return output.read()
+
+
+def check_dns_route(local_port, target_port):
+    # Ask the engine for a synthetic address, then use it without sending a hostname.
     with socket.create_connection((LOCAL, local_port), timeout=4) as conn, conn.makefile("rb") as stream:
         conn.sendall(bytes.fromhex("05 01 00"))
         assert stream.read(2) == bytes.fromhex("05 00")
-        conn.sendall(bytes.fromhex("05 01 00 01") + socket.inet_aton(LOCAL) + struct.pack("!H", target_port))
+        conn.sendall(bytes.fromhex("05 01 00 01 7f 00 00 01 00 35"))
+        assert stream.read(10)[:2] == bytes.fromhex("05 00")
+        packet = bytes.fromhex("1234 0100 0001 0000 0000 0000") + b"\x04shop\x07example\x02ru\0\0\1\0\1"
+        conn.sendall(struct.pack("!H", len(packet)) + packet)
+        size = struct.unpack("!H", stream.read(2))[0]
+        reply = stream.read(size)
+        address = ipaddress.ip_address(reply[-4:])
+        assert address in ipaddress.ip_network("198.18.0.0/15"), address
+    with socket.create_connection((LOCAL, local_port), timeout=4) as conn, conn.makefile("rb") as stream:
+        conn.sendall(bytes.fromhex("05 01 00"))
         assert stream.read(2) == bytes.fromhex("05 00")
-        conn.sendall(b"GET / HTTP/1.1\r\n")  # Hold the connection open while sampling it.
-        for _ in range(20):
-            with local.open(req, timeout=3) as response:
-                sample = json.load(response)
-            if any(c["metadata"]["destinationPort"] == str(target_port) for c in sample["connections"] or []):
-                return
-            time.sleep(.05)
-        raise AssertionError("Live connection missing from snapshot")
+        conn.sendall(bytes.fromhex("05 01 00 01") + address.packed + struct.pack("!H", target_port))
+        assert stream.read(10)[:2] == bytes.fromhex("05 00")
+        conn.sendall(b"GET / HTTP/1.0\r\n\r\n")
+        assert stream.read().endswith(b"orbit-loopback")
+    print("DNS-based routing without a visible hostname OK")
+
+
+def check_routes(config, log, local_port):
+    snapshot = monitor_reader(config, log)
+    cases = [
+        ("shop.example.ru", "direct"), ("xn--e1afmkfd.xn--p1ai", "direct"),
+        ("example.ru.com", "proxy"), ("example.rr", "proxy"), ("guru", "proxy"),
+        ("example.org", "proxy")
+    ]
+    # Simulate a browser with its own DNS. All names share one destination IP.
+    with socket.socket() as origin:
+        origin.bind((LOCAL, 0))
+        origin.listen()
+        origin.settimeout(3)
+        target_port = origin.getsockname()[1]
+        for host, expected in cases:
+            with socket.create_connection((LOCAL, local_port), timeout=4) as conn, conn.makefile("rb") as stream:
+                conn.sendall(bytes.fromhex("05 01 00"))
+                assert stream.read(2) == bytes.fromhex("05 00")
+                conn.sendall(bytes.fromhex("05 01 00 01") + socket.inet_aton(LOCAL) + struct.pack("!H", target_port))
+                assert stream.read(2) == bytes.fromhex("05 00")
+                payload = client_hello(host) if host != "shop.example.ru" else b"GET / HTTP/1.1\r\nHost: shop.example.ru\r\n\r\n"
+                conn.sendall(payload)
+                with origin.accept()[0] as peer:
+                    peer.settimeout(3)
+                    with peer.makefile("rb") as received:
+                        assert received.read(len(payload)) == payload
+                    rows = [c for c in snapshot() if c["metadata"]["destinationPort"] == str(target_port)
+                            and c["metadata"]["sourcePort"] == str(conn.getsockname()[1])]
+                    assert len(rows) == 1 and rows[0]["chains"][0] == expected, (host, rows)
+    print("HTTP Host and TLS SNI routing on a shared IP OK")
 
 
 def check(protocol, target_port, folder):
     upstream_port, local_port = free_port(), free_port()
     script = """
-    Add-Type -Path (Resolve-Path dist/OrbitProxy.dll)
+    Add-Type -Path (Join-Path $env:ORBIT_TEST_DIST 'OrbitProxy.dll')
     $p = [OrbitProxy.Profile]::new($env:TEST_PROTOCOL,'localhost',[int]$env:TEST_PORT,'guest','local-test')
     $p.Configuration([Net.IPAddress]::Loopback, 'loopback-smoke')
     """
     raw = subprocess.check_output(["pwsh", "-NoProfile", "-Command", script], cwd=ROOT,
-                                  env=dict(os.environ, TEST_PROTOCOL=protocol, TEST_PORT=str(upstream_port)))
+                                  env=dict(os.environ, ORBIT_TEST_DIST=str(BUILD_DIR),
+                                           TEST_PROTOCOL=protocol, TEST_PORT=str(upstream_port)))
     subprocess.run([ENGINE, "check", "-c", "stdin"], input=raw, check=True)
     config = json.loads(raw)
     log = Path(folder) / f"{protocol}.log"
@@ -146,6 +203,10 @@ def check(protocol, target_port, folder):
     assert config["inbounds"][0]["auto_route"] and config["inbounds"][0]["strict_route"]
     assert config["route"]["final"] == config["dns"]["servers"][0]["detour"] == "proxy"
     config["inbounds"] = [{"type": "socks", "listen": LOCAL, "listen_port": local_port}]
+    config["dns"]["servers"] = [
+        {"type": "hosts", "tag": "direct-dns", "predefined": {"shop.example.ru": LOCAL}}
+        if server["tag"] == "direct-dns" else server for server in config["dns"]["servers"]
+    ]
     inbound = {"type": "socks" if protocol == "SOCKS5" else "http", "listen": LOCAL,
                "listen_port": upstream_port, "users": [AUTH]}
     if protocol == "HTTPS":
@@ -160,9 +221,10 @@ def check(protocol, target_port, folder):
         assert body == b"orbit-loopback"
         if protocol == "SOCKS5":
             udp_roundtrip(local_port)
-            check_monitor(config, log, local_port, target_port)
+            check_routes(config, log, local_port)
         else:
             assert {"network": "udp", "action": "reject"} in config["route"]["rules"]
+            check_dns_route(local_port, target_port)
     print(f"{protocol} authenticated forwarding OK", flush=True)
 
 

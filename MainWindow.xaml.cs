@@ -6,6 +6,7 @@ using System.Net;
 using System.Net.Http;
 using System.Net.Sockets;
 using System.Security.Cryptography;
+using System.Security.Authentication;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
@@ -22,10 +23,13 @@ public partial class MainWindow : Window
     private readonly Dictionary<string, ConnectionRow> byId = new();
     private bool monitoring;
     private bool feedUnavailable;
-    private string Protocol => ((ComboBoxItem)Kind.SelectedItem).Content.ToString()!;
+    private readonly string profilePath;
+    private string Protocol => (string)((ComboBoxItem)Kind.SelectedItem).Tag;
 
-    public MainWindow()
+    public MainWindow() : this(Profile.FilePath) { }
+    internal MainWindow(string profilePath)
     {
+        this.profilePath = profilePath;
         InitializeComponent();
         Connections.ItemsSource = rows;
         var view = CollectionViewSource.GetDefaultView(rows);
@@ -33,14 +37,29 @@ public partial class MainWindow : Window
         if (view is System.ComponentModel.ICollectionViewLiveShaping { CanChangeLiveSorting: true } sorting)
             sorting.IsLiveSorting = true;
         try {
-            if (Profile.Load() is {} p) {
+            if (Profile.Load(profilePath) is {} p) {
                 Kind.SelectedIndex = p.Type switch { "HTTP" => 1, "HTTPS" => 2, _ => 0 };
                 Host.Text = p.Host; Port.Text = p.Port.ToString(); User.Text = p.User; Secret.Password = p.Password;
+                BypassDomains.IsChecked = p.BypassRussianDomains;
+                ProfileState.Text = "Сохранённый профиль загружен.";
             }
-        } catch (Exception e) { Notice.Text = "Не удалось прочитать профиль. " + e.Message; }
+        } catch (Exception e) { ProfileState.Text = Notice.Text = "Не удалось прочитать профиль. " + e.Message; }
+        Host.TextChanged += ProfileEdited;
+        Port.TextChanged += ProfileEdited;
+        User.TextChanged += ProfileEdited;
+        Secret.PasswordChanged += ProfileEdited;
+        Kind.SelectionChanged += ProfileEdited;
+        BypassDomains.Checked += RoutingEdited;
+        BypassDomains.Unchecked += RoutingEdited;
         UpdateCoverage();
         UpdateEmptyState();
         Closed += (_, _) => Stop();
+    }
+    private void ProfileEdited(object sender, RoutedEventArgs e) => ProfileState.Text = "Есть несохранённые изменения.";
+    private void RoutingEdited(object sender, RoutedEventArgs e)
+    {
+        ProfileEdited(sender, e);
+        UpdateCoverage();
     }
     private void ProfileClick(object sender, RoutedEventArgs e)
     {
@@ -53,7 +72,8 @@ public partial class MainWindow : Window
         var query = Search.Text.Trim();
         return row.ProcessName.Contains(query, StringComparison.OrdinalIgnoreCase)
             || row.Target.Contains(query, StringComparison.OrdinalIgnoreCase)
-            || row.Network.Contains(query, StringComparison.OrdinalIgnoreCase);
+            || row.Network.Contains(query, StringComparison.OrdinalIgnoreCase)
+            || row.Route.Contains(query, StringComparison.OrdinalIgnoreCase);
     }
     private void FilterChanged(object sender, TextChangedEventArgs e)
     {
@@ -83,7 +103,7 @@ public partial class MainWindow : Window
                 var row = new ConnectionRow(item);
                 byId.Add(row.Id, row);
                 rows.Add(row);
-                changes.Add($"Открыто  {row.ProcessName} → {row.Target}  {row.Network}");
+                changes.Add($"Открыто  {row.ProcessName} → {row.Target}  {row.Network} · {row.Route}");
             }
         }
         for (int i = rows.Count - 1; i >= 0; i--) {
@@ -109,9 +129,15 @@ public partial class MainWindow : Window
         if (Coverage is null) return;
         UpdateCoverage();
     }
-    private void UpdateCoverage() => Coverage.Text = Protocol == "SOCKS5"
-        ? "TCP и UDP через SOCKS5. Для UDP сервер должен поддерживать UDP ASSOCIATE."
-        : "TCP через CONNECT. UDP-соединения блокируются.";
+    private void UpdateCoverage()
+    {
+        Coverage.Text = Protocol == "SOCKS5"
+            ? "Для UDP через прокси нужна поддержка UDP ASSOCIATE."
+            : "Прокси передаёт TCP. UDP через прокси блокируется.";
+        RoutingSummary.Text = BypassDomains.IsChecked == true
+            ? "Сайты в этих зонах и их поддомены открываются напрямую. Остальные сайты идут через прокси."
+            : "Все сайты идут через прокси, включая .ru и .рф.";
+    }
 
     private Profile ReadProfile()
     {
@@ -123,12 +149,14 @@ public partial class MainWindow : Window
             throw new FormatException("Порт должен быть числом от 1 до 65535.");
         if (string.IsNullOrEmpty(User.Text) && Secret.Password.Length > 0)
             throw new FormatException("Для подключения с паролем нужен логин.");
-        return new Profile(Protocol, host, port, User.Text, Secret.Password);
+        return new Profile(Protocol, host, port, User.Text, Secret.Password) {
+            BypassRussianDomains = BypassDomains.IsChecked == true
+        };
     }
     private void SaveClick(object sender, RoutedEventArgs e)
     {
-        try { ReadProfile().Save(); Notice.Text = "Профиль сохранён."; }
-        catch (Exception ex) { Notice.Text = ex.Message; }
+        try { ReadProfile().Save(profilePath); ProfileState.Text = Notice.Text = "Профиль сохранён."; }
+        catch (Exception ex) { ProfileState.Text = Notice.Text = ex.Message; }
     }
 
     private static async Task<IPAddress> ReachableEndpoint(Profile p, CancellationToken token)
@@ -166,9 +194,17 @@ public partial class MainWindow : Window
         using var request = new HttpRequestMessage(HttpMethod.Get,
             "https://1.1.1.1/dns-query?dns=AAABAAABAAAAAAAAB2V4YW1wbGUDY29tAAABAAE");
         request.Headers.Accept.ParseAdd("application/dns-message");
-        using var result = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, token);
+        using var result = await SendProbe();
         if (!result.IsSuccessStatusCode || result.Content.Headers.ContentType?.MediaType != "application/dns-message")
             throw new InvalidOperationException($"Проверка DNS через прокси не прошла (HTTP {(int)result.StatusCode}).");
+
+        async Task<HttpResponseMessage> SendProbe()
+        {
+            try { return await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, token); }
+            catch (HttpRequestException ex) when (p.Type == "HTTPS" && ex.GetBaseException() is AuthenticationException) {
+                throw new InvalidOperationException("Ошибка TLS при подключении. Если в Proxifier выбран HTTPS, проверьте режим «HTTP CONNECT». Для прокси с TLS проверьте имя сервера и сертификат.", ex);
+            }
+        }
     }
 
     private async void ToggleClick(object sender, RoutedEventArgs e)
@@ -181,7 +217,8 @@ public partial class MainWindow : Window
         attempt = session;
         try {
             var p = ReadProfile();
-            p.Save();
+            p.Save(profilePath);
+            ProfileState.Text = "Профиль сохранён.";
             Fields.IsEnabled = SaveButton.IsEnabled = false;
             Toggle.Content = "Отменить"; Status.Text = "Проверка сервера…"; Notice.Text = "";
             UpdateEmptyState();
@@ -201,13 +238,16 @@ public partial class MainWindow : Window
                 if (line.Contains("sing-box started", StringComparison.OrdinalIgnoreCase)) ready.TrySetResult();
                 if (line.Contains("FATAL", StringComparison.OrdinalIgnoreCase) || line.Contains("ERROR", StringComparison.OrdinalIgnoreCase)) {
                     if (p.Password.Length > 0) line = line.Replace(p.Password, "***");
-                    if (line.Contains("FATAL", StringComparison.OrdinalIgnoreCase))
-                        ready.TrySetException(new InvalidOperationException(line));
+                    if (line.Contains("FATAL", StringComparison.OrdinalIgnoreCase) &&
+                        ready.TrySetException(new InvalidOperationException(line))) return;
                     RecordCoreError(core, line);
                 }
             }, () => Dispatcher.BeginInvoke(new Action(() => {
                 if (tunnel != core) return;
-                ready.TrySetException(new InvalidOperationException("Сетевой процесс завершился."));
+                if (!ready.Task.IsCompletedSuccessfully) {
+                    ready.TrySetException(new InvalidOperationException("Сетевой процесс завершился при запуске. Подробности в журнале."));
+                    return;
+                }
                 Stop(); Notice.Text = "Сетевой процесс завершился. Подробности в журнале.";
             })));
             await ready.Task.WaitAsync(session.Token);
@@ -218,6 +258,7 @@ public partial class MainWindow : Window
             monitoring = true; Pages.SelectedIndex = 0;
             UpdateEmptyState();
             AddLog($"Туннель включён · {p.Type} · {p.Host}");
+            AddLog(p.BypassRussianDomains ? "Напрямую · .ru и .рф" : "Все сайты через прокси");
             if (!controller.Task.IsCompleted) FeedUnavailable();
             var controllerPort = await controller.Task.WaitAsync(session.Token);
             await ConnectionMonitor.Run(controllerPort, monitorSecret, ApplySnapshot, FeedUnavailable, session.Token);

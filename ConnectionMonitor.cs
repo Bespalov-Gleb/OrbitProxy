@@ -13,7 +13,7 @@ using System.Threading.Tasks;
 namespace OrbitProxy;
 
 internal sealed record Metadata(string? Network, string? Host, string? DestinationIP, string? DestinationPort, string? ProcessPath);
-internal sealed record LiveConnection(string Id, Metadata Metadata, long Upload, long Download, DateTimeOffset Start);
+internal sealed record LiveConnection(string Id, Metadata Metadata, long Upload, long Download, DateTimeOffset Start, string[]? Chains);
 internal sealed record Snapshot(long UploadTotal, long DownloadTotal, List<LiveConnection>? Connections);
 
 internal static class ConnectionMonitor
@@ -51,6 +51,7 @@ internal sealed class ConnectionRow : INotifyPropertyChanged
     public string ProcessName { get; }
     public string Target { get; }
     public string Network { get; }
+    public string Route { get; }
     public DateTime Started { get; }
     public long Upload { get; private set; }
     public long Download { get; private set; }
@@ -70,6 +71,11 @@ internal sealed class ConnectionRow : INotifyPropertyChanged
         if (host?.Contains(':') == true) host = $"[{host}]";
         Target = string.IsNullOrEmpty(host) ? "—" : $"{host}:{metadata.DestinationPort}";
         Network = metadata.Network?.ToUpperInvariant() ?? "—";
+        Route = value.Chains switch {
+            ["direct", ..] => "Напрямую",
+            ["proxy", ..] => "Прокси",
+            _ => "—"
+        };
         Started = value.Start.LocalDateTime;
         Update(value);
     }
