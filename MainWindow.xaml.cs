@@ -41,6 +41,8 @@ public partial class MainWindow : Window
                 Kind.SelectedIndex = p.Type switch { "HTTP" => 1, "HTTPS" => 2, _ => 0 };
                 Host.Text = p.Host; Port.Text = p.Port.ToString(); User.Text = p.User; Secret.Password = p.Password;
                 BypassDomains.IsChecked = p.BypassRussianDomains;
+                foreach (var site in p.DirectSites) SiteList.Items.Add(site);
+                foreach (var app in p.DirectApps) AppList.Items.Add(app);
                 ProfileState.Text = "Сохранённый профиль загружен.";
             }
         } catch (Exception e) { ProfileState.Text = Notice.Text = "Не удалось прочитать профиль. " + e.Message; }
@@ -134,9 +136,10 @@ public partial class MainWindow : Window
         Coverage.Text = Protocol == "SOCKS5"
             ? "Для UDP через прокси нужна поддержка UDP ASSOCIATE."
             : "Прокси передаёт TCP. UDP через прокси блокируется.";
-        RoutingSummary.Text = BypassDomains.IsChecked == true
-            ? "Сайты в этих зонах и их поддомены открываются напрямую. Остальные сайты идут через прокси."
-            : "Все сайты идут через прокси, включая .ru и .рф.";
+        RoutingSummary.Text = (BypassDomains.IsChecked == true
+            ? "Домены .ru и .рф открываются напрямую."
+            : "Обход для зон .ru и .рф выключен.") +
+            $"\nСвои исключения — сайтов {SiteList.Items.Count}, приложений {AppList.Items.Count}.";
     }
 
     private Profile ReadProfile()
@@ -150,13 +153,32 @@ public partial class MainWindow : Window
         if (string.IsNullOrEmpty(User.Text) && Secret.Password.Length > 0)
             throw new FormatException("Для подключения с паролем нужен логин.");
         return new Profile(Protocol, host, port, User.Text, Secret.Password) {
-            BypassRussianDomains = BypassDomains.IsChecked == true
+            BypassRussianDomains = BypassDomains.IsChecked == true,
+            DirectSites = SiteList.Items.Cast<string>().ToArray(),
+            DirectApps = AppList.Items.Cast<string>().ToArray()
         };
+    }
+    private Profile? SaveProfile()
+    {
+        if (!string.IsNullOrWhiteSpace(SiteInput.Text) && !AddException(SiteInput) ||
+            !string.IsNullOrWhiteSpace(AppInput.Text) && !AddException(AppInput)) {
+            ExceptionsPage.IsSelected = true;
+            return null;
+        }
+        try {
+            var p = ReadProfile();
+            p.Save(profilePath);
+            ExceptionState.Text = ProfileState.Text = "Профиль сохранён.";
+            return p;
+        } catch (Exception ex) {
+            if (ex is FormatException) Pages.SelectedIndex = 1;
+            ExceptionState.Text = ProfileState.Text = Notice.Text = ex.Message;
+            return null;
+        }
     }
     private void SaveClick(object sender, RoutedEventArgs e)
     {
-        try { ReadProfile().Save(profilePath); ProfileState.Text = Notice.Text = "Профиль сохранён."; }
-        catch (Exception ex) { ProfileState.Text = Notice.Text = ex.Message; }
+        if (SaveProfile() != null) Notice.Text = ProfileState.Text;
     }
 
     private static async Task<IPAddress> ReachableEndpoint(Profile p, CancellationToken token)
@@ -207,19 +229,21 @@ public partial class MainWindow : Window
         }
     }
 
-    private async void ToggleClick(object sender, RoutedEventArgs e)
+    private void ToggleClick(object sender, RoutedEventArgs e)
     {
         if (attempt != null) { Stop(); return; }
         if (string.IsNullOrWhiteSpace(Host.Text) && Pages.SelectedIndex == 0) {
             ProfileClick(sender, e); return;
         }
+        if (SaveProfile() is {} p) Connect(p);
+    }
+
+    private async void Connect(Profile p)
+    {
         using var session = new CancellationTokenSource();
         attempt = session;
         try {
-            var p = ReadProfile();
-            p.Save(profilePath);
-            ProfileState.Text = "Профиль сохранён.";
-            Fields.IsEnabled = SaveButton.IsEnabled = false;
+            Fields.IsEnabled = SaveButton.IsEnabled = ExceptionsPage.IsEnabled = false;
             Toggle.Content = "Отменить"; Status.Text = "Проверка сервера…"; Notice.Text = "";
             UpdateEmptyState();
             session.CancelAfter(TimeSpan.FromSeconds(20));
@@ -256,9 +280,12 @@ public partial class MainWindow : Window
             Toggle.Content = "Отключить"; Status.Text = "Туннель включён";
             Notice.Text = $"{p.Type} · {p.Host}:{p.Port}";
             monitoring = true; Pages.SelectedIndex = 0;
+            ExceptionsPage.IsEnabled = true;
+            SaveExceptions.Content = "Сохранить и переподключить";
             UpdateEmptyState();
             AddLog($"Туннель включён · {p.Type} · {p.Host}");
-            AddLog(p.BypassRussianDomains ? "Напрямую · .ru и .рф" : "Все сайты через прокси");
+            if (p.BypassRussianDomains) AddLog("Напрямую · .ru и .рф");
+            AddLog($"Свои исключения · сайтов {p.DirectSites.Length} · приложений {p.DirectApps.Length}");
             if (!controller.Task.IsCompleted) FeedUnavailable();
             var controllerPort = await controller.Task.WaitAsync(session.Token);
             await ConnectionMonitor.Run(controllerPort, monitorSecret, ApplySnapshot, FeedUnavailable, session.Token);
@@ -286,7 +313,8 @@ public partial class MainWindow : Window
         tunnel = null; core?.Dispose();
         monitoring = feedUnavailable = false;
         rows.Clear(); byId.Clear(); Totals.Text = ""; Notice.Text = "";
-        Fields.IsEnabled = SaveButton.IsEnabled = true;
+        Fields.IsEnabled = SaveButton.IsEnabled = ExceptionsPage.IsEnabled = true;
+        SaveExceptions.Content = "Сохранить";
         Toggle.Content = "Подключить"; Status.Text = "Отключено";
         UpdateEmptyState();
         if (active != null) AddLog("Отключено");

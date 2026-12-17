@@ -1,11 +1,13 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Net;
 using System.Net.NetworkInformation;
 using System.Security.Cryptography;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using Microsoft.Win32;
 
 namespace OrbitProxy;
@@ -13,6 +15,8 @@ namespace OrbitProxy;
 public sealed record Profile(string Type, string Host, int Port, string User, string Password)
 {
     public bool BypassRussianDomains { get; init; } = true;
+    public string[] DirectSites { get; init; } = [];
+    public string[] DirectApps { get; init; } = [];
     private static readonly string[] DirectSuffixes = [".ru", ".xn--p1ai"];
     internal static readonly string FilePath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "OrbitProxy", "profile.dat");
     public static Profile? Load() => Load(FilePath);
@@ -66,17 +70,29 @@ public sealed record Profile(string Type, string Host, int Port, string User, st
             new { type = "https", tag = "remote-dns", server = "1.1.1.1", detour = "proxy" }
         };
         var dnsRules = new List<object>();
-        if (BypassRussianDomains) {
+        var idn = new IdnMapping();
+        var suffixes = DirectSites.Select(site => idn.GetAscii(site))
+            .Concat(BypassRussianDomains ? DirectSuffixes : []).ToArray();
+        if (suffixes.Length > 0 || DirectApps.Length > 0) {
+            dnsServers.Add(new { type = "https", tag = "direct-dns", server = "1.1.1.1" });
+            outbounds.Add(new { type = "direct", tag = "direct",
+                domain_resolver = new { server = "direct-dns", strategy = useIPv6 ? "prefer_ipv4" : "ipv4_only" } });
+        }
+        if (DirectApps.Length > 0) {
+            var paths = DirectApps.Select(app => {
+                var prefix = Path.IsPathFullyQualified(app) ? "^" : @"(?:^|[\\/])";
+                return "(?i)" + prefix + Regex.Escape(app) + "$";
+            }).ToArray();
+            rules.Add(new { process_path_regex = paths, action = "route", outbound = "direct" });
+        }
+        if (suffixes.Length > 0) {
             // Separate synthetic addresses keep names distinct even on a shared CDN IP.
             dnsServers.Add(new { type = "fakeip", tag = "site-names",
                 inet4_range = "198.18.0.0/15", inet6_range = "fc00::/18" });
-            dnsServers.Add(new { type = "https", tag = "direct-dns", server = "1.1.1.1" });
-            dnsRules.Add(new { domain_suffix = DirectSuffixes, query_type = new[] { "A", "AAAA" },
+            dnsRules.Add(new { domain_suffix = suffixes, query_type = new[] { "A", "AAAA" },
                 action = "route", server = "site-names", rewrite_ttl = 1 });
-            dnsRules.Add(new { domain_suffix = DirectSuffixes, action = "route", server = "direct-dns" });
-            outbounds.Add(new { type = "direct", tag = "direct",
-                domain_resolver = new { server = "direct-dns", strategy = useIPv6 ? "prefer_ipv4" : "ipv4_only" } });
-            var direct = new { domain_suffix = DirectSuffixes, action = "route", outbound = "direct" };
+            dnsRules.Add(new { domain_suffix = suffixes, action = "route", server = "direct-dns" });
+            var direct = new { domain_suffix = suffixes, action = "route", outbound = "direct" };
             rules.Add(direct);
             // Cached DNS and browser DoH can leave only an IP at the TUN boundary.
             rules.Add(new { action = "sniff", sniffer = new[] { "http", "tls", "quic" }, timeout = "500ms" });
@@ -93,7 +109,7 @@ public sealed record Profile(string Type, string Host, int Port, string User, st
                 auto_route = true, strict_route = true, stack = "mixed"
             } },
             outbounds,
-            route = new { auto_detect_interface = true, find_process = monitorSecret != null, final = "proxy", rules },
+            route = new { auto_detect_interface = true, find_process = monitorSecret != null || DirectApps.Length > 0, final = "proxy", rules },
             experimental = monitorSecret == null ? null : new {
                 clash_api = new { external_controller = "127.0.0.1:0", secret = monitorSecret }
             }

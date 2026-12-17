@@ -6,8 +6,8 @@ $windowType = $assembly.GetType('OrbitProxy.MainWindow', $true)
 $ctor = $windowType.GetConstructor([Reflection.BindingFlags]'Instance,NonPublic', $null, [type[]]@([string]), $null)
 $directory = [IO.Directory]::CreateTempSubdirectory('orbit-profile-test-')
 $file = Join-Path $directory.FullName 'profile.dat'
-function Save-Fields($window) {
-    $button = $window.FindName('SaveButton')
+function Click-Button($window, $name) {
+    $button = $window.FindName($name)
     $button.RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Button]::ClickEvent, $button))
 }
 try {
@@ -32,7 +32,7 @@ try {
     $first.FindName('Port').Text = '3128'
     $first.FindName('User').Text = 'fixture'
     $first.FindName('Secret').Password = 'test-only-password'
-    Save-Fields $first
+    Click-Button $first 'SaveButton'
     if (!(Test-Path -LiteralPath $file)) { throw 'Save did not create a profile' }
     if ([Text.Encoding]::UTF8.GetString([IO.File]::ReadAllBytes($file)).Contains('test-only-password')) { throw 'Plaintext credential on disk' }
     $second = $ctor.Invoke([string[]]@($file))
@@ -42,12 +42,49 @@ try {
         throw 'Saved fields did not round-trip through the window'
     }
     $second.FindName('Port').Text = '0'
-    Save-Fields $second
+    Click-Button $second 'SaveButton'
     $third = $ctor.Invoke([string[]]@($file))
     if ($third.FindName('Port').Text -ne '3128') { throw 'Invalid edit replaced the saved profile' }
     $read = $windowType.GetMethod('ReadProfile', [Reflection.BindingFlags]'NonPublic,Instance')
     $disabled = $read.Invoke($third, @()).Configuration([Net.IPAddress]::Loopback) | ConvertFrom-Json
     if ('direct' -in $disabled.outbounds.tag -or $disabled.dns.rules.Count) { throw 'Exceptions still active' }
+    foreach ($site in @('not a domain', 'https://user:password@example.com/', 'http://127.0.0.1', '*.com')) {
+        $third.FindName('SiteInput').Text = $site
+        Click-Button $third 'AddSite'
+        if ($third.FindName('SiteList').Items.Count) { throw 'Invalid domain accepted' }
+    }
+    foreach ($site in @('https://EXAMPLE.com:8080/a?x=123', '*.example.com', 'пример.рф')) {
+        $third.FindName('SiteInput').Text = $site
+        Click-Button $third 'AddSite'
+    }
+    foreach ($app in @('*.exe', 'a.txt', '..\a.exe')) {
+        $third.FindName('AppInput').Text = $app
+        Click-Button $third 'AddApp'
+        if ($third.FindName('AppList').Items.Count) { throw 'Invalid app accepted' }
+    }
+    foreach ($app in @('Reader.exe', 'READER.EXE')) {
+        $third.FindName('AppInput').Text = $app
+        Click-Button $third 'AddApp'
+    }
+    $path = 'C:\Program Files (x86)\Reader [1]+\View.exe'
+    $third.FindName('AppInput').Text = '"' + $path + '"'
+    Click-Button $third 'SaveExceptions'
+    $fourth = $ctor.Invoke([string[]]@($file))
+    $saved = $read.Invoke($fourth, @())
+    if (($saved.DirectSites -join ',') -cne 'example.com,пример.рф' -or
+        ($saved.DirectApps -join ',') -cne "Reader.exe,$path" -or $saved.BypassRussianDomains -or
+        $saved.Password -ne 'test-only-password') { throw 'Failed to normalize or save exceptions' }
+    $raw = $saved.Configuration([Net.IPAddress]::Loopback)
+    $raw | & (Join-Path $BuildDirectory 'engine/sing-box.exe') check -c stdin
+    if ($LASTEXITCODE) { throw 'Core rejected custom exceptions' }
+    $cfg = $raw | ConvertFrom-Json
+    if (($cfg.dns.rules[0].domain_suffix -join ',') -ne 'example.com,xn--e1afmkfd.xn--p1ai' -or
+        !$cfg.route.find_process -or $cfg.route.rules[1].process_path_regex.Count -ne 2) { throw 'Wrong custom rules' }
+    $fourth.FindName('SiteList').Items.Clear()
+    $appsOnly = $read.Invoke($fourth, @()).Configuration([Net.IPAddress]::Loopback) | ConvertFrom-Json
+    if ($appsOnly.dns.rules.Count -or 'direct' -notin $appsOnly.outbounds.tag -or
+        $appsOnly.route.rules[1].outbound -ne 'direct') { throw 'App-only exclusions failed' }
+    Write-Output 'Custom site and application exceptions OK'
     $legacy = '{"Type":"HTTP","Host":"localhost","Port":3128,"User":"","Password":""}'
     $encrypted = [Security.Cryptography.ProtectedData]::Protect([Text.Encoding]::UTF8.GetBytes($legacy), $null, 'CurrentUser')
     [IO.File]::WriteAllBytes($file, $encrypted)

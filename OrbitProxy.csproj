@@ -2,7 +2,7 @@
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
     <TargetFramework>net8.0-windows</TargetFramework>
-    <Version>0.3.0</Version>
+    <Version>0.4.0</Version>
     <PathMap Condition="'$(Configuration)' == 'Release'">$(MSBuildProjectDirectory)=/src/OrbitProxy</PathMap>
     <UseWPF>true</UseWPF>
     <Nullable>enable</Nullable>

@@ -11,6 +11,7 @@ import socket
 import ssl
 import struct
 import subprocess
+import sys
 import threading
 import time
 import tempfile
@@ -132,14 +133,15 @@ def client_hello(host):
     return output.read()
 
 
-def check_dns_route(local_port, target_port):
+def check_dns_route(local_port, target_port, host):
     # Ask the engine for a synthetic address, then use it without sending a hostname.
     with socket.create_connection((LOCAL, local_port), timeout=4) as conn, conn.makefile("rb") as stream:
         conn.sendall(bytes.fromhex("05 01 00"))
         assert stream.read(2) == bytes.fromhex("05 00")
         conn.sendall(bytes.fromhex("05 01 00 01 7f 00 00 01 00 35"))
         assert stream.read(10)[:2] == bytes.fromhex("05 00")
-        packet = bytes.fromhex("1234 0100 0001 0000 0000 0000") + b"\x04shop\x07example\x02ru\0\0\1\0\1"
+        labels = b"".join(bytes([len(part)]) + part.encode("ascii") for part in host.split("."))
+        packet = bytes.fromhex("1234 0100 0001 0000 0000 0000") + labels + b"\0\0\1\0\1"
         conn.sendall(struct.pack("!H", len(packet)) + packet)
         size = struct.unpack("!H", stream.read(2))[0]
         reply = stream.read(size)
@@ -152,16 +154,19 @@ def check_dns_route(local_port, target_port):
         assert stream.read(10)[:2] == bytes.fromhex("05 00")
         conn.sendall(b"GET / HTTP/1.0\r\n\r\n")
         assert stream.read().endswith(b"orbit-loopback")
-    print("DNS-based routing without a visible hostname OK")
+    print(f"DNS-based routing for {host} without a visible hostname OK")
 
 
-def check_routes(config, log, local_port):
+def check_routes(config, log, local_port, by_app=False):
     snapshot = monitor_reader(config, log)
     cases = [
         ("shop.example.ru", "direct"), ("xn--e1afmkfd.xn--p1ai", "direct"),
         ("example.ru.com", "proxy"), ("example.rr", "proxy"), ("guru", "proxy"),
-        ("example.org", "proxy")
+        ("example.org", "proxy"), ("custom.test", "direct"), ("img.custom.test", "direct"),
+        ("notcustom.test", "proxy"), ("custom.test.com", "proxy")
     ]
+    if by_app:
+        cases = [("example.org", "direct")]
     # Simulate a browser with its own DNS. All names share one destination IP.
     with socket.socket() as origin:
         origin.bind((LOCAL, 0))
@@ -183,7 +188,7 @@ def check_routes(config, log, local_port):
                     rows = [c for c in snapshot() if c["metadata"]["destinationPort"] == str(target_port)
                             and c["metadata"]["sourcePort"] == str(conn.getsockname()[1])]
                     assert len(rows) == 1 and rows[0]["chains"][0] == expected, (host, rows)
-    print("HTTP Host and TLS SNI routing on a shared IP OK")
+    print("App exclusion OK" if by_app else "HTTP Host and TLS SNI routing on a shared IP OK")
 
 
 def check(protocol, target_port, folder):
@@ -191,11 +196,16 @@ def check(protocol, target_port, folder):
     script = """
     Add-Type -Path (Join-Path $env:ORBIT_TEST_DIST 'OrbitProxy.dll')
     $p = [OrbitProxy.Profile]::new($env:TEST_PROTOCOL,'localhost',[int]$env:TEST_PORT,'guest','local-test')
+    $p.DirectSites = [string[]]@('custom.test')
+    if ($env:TEST_PROTOCOL -eq 'HTTP') { $p.DirectApps = [string[]]@([IO.Path]::GetFileName($env:TEST_APP)) }
+    if ($env:TEST_PROTOCOL -eq 'HTTPS') { $p.DirectApps = [string[]]@($env:TEST_APP) }
+    if ($env:TEST_PROTOCOL -eq 'SOCKS5') { $p.DirectApps = [string[]]@('not-' + [IO.Path]::GetFileName($env:TEST_APP)) }
     $p.Configuration([Net.IPAddress]::Loopback, 'loopback-smoke')
     """
     raw = subprocess.check_output(["pwsh", "-NoProfile", "-Command", script], cwd=ROOT,
                                   env=dict(os.environ, ORBIT_TEST_DIST=str(BUILD_DIR),
-                                           TEST_PROTOCOL=protocol, TEST_PORT=str(upstream_port)))
+                                           TEST_PROTOCOL=protocol, TEST_PORT=str(upstream_port),
+                                           TEST_APP=str(Path(sys.executable).resolve()).upper()))
     subprocess.run([ENGINE, "check", "-c", "stdin"], input=raw, check=True)
     config = json.loads(raw)
     log = Path(folder) / f"{protocol}.log"
@@ -204,7 +214,7 @@ def check(protocol, target_port, folder):
     assert config["route"]["final"] == config["dns"]["servers"][0]["detour"] == "proxy"
     config["inbounds"] = [{"type": "socks", "listen": LOCAL, "listen_port": local_port}]
     config["dns"]["servers"] = [
-        {"type": "hosts", "tag": "direct-dns", "predefined": {"shop.example.ru": LOCAL}}
+        {"type": "hosts", "tag": "direct-dns", "predefined": {"shop.example.ru": LOCAL, "img.custom.test": LOCAL}}
         if server["tag"] == "direct-dns" else server for server in config["dns"]["servers"]
     ]
     inbound = {"type": "socks" if protocol == "SOCKS5" else "http", "listen": LOCAL,
@@ -222,9 +232,12 @@ def check(protocol, target_port, folder):
         if protocol == "SOCKS5":
             udp_roundtrip(local_port)
             check_routes(config, log, local_port)
+            check_dns_route(local_port, target_port, "img.custom.test")
+            check_dns_route(local_port, target_port, "shop.example.ru")
         else:
             assert {"network": "udp", "action": "reject"} in config["route"]["rules"]
-            check_dns_route(local_port, target_port)
+            check_dns_route(local_port, target_port, "shop.example.ru")
+            check_routes(config, log, local_port, by_app=True)
     print(f"{protocol} authenticated forwarding OK", flush=True)
 
 

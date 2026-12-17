@@ -34,6 +34,20 @@
       <Setter Property="BorderBrush" Value="#D4DFE3"/><Setter Property="BorderThickness" Value="0,0,1,1"/></Style>
     <Style x:Key="GridText" TargetType="TextBlock"><Setter Property="Margin" Value="9,0"/><Setter Property="VerticalAlignment" Value="Center"/><Setter Property="TextTrimming" Value="CharacterEllipsis"/>
       <Setter Property="ToolTip" Value="{Binding Text, RelativeSource={RelativeSource Self}}"/></Style>
+    <Style x:Key="ExceptionList" TargetType="ListBox">
+      <Setter Property="BorderBrush" Value="#D2DCDF"/>
+      <Setter Property="ScrollViewer.HorizontalScrollBarVisibility" Value="Disabled"/>
+      <Setter Property="ItemContainerStyle"><Setter.Value><Style TargetType="ListBoxItem">
+        <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+        <Setter Property="Padding" Value="8,6"/>
+      </Style></Setter.Value></Setter>
+      <Setter Property="ItemTemplate"><Setter.Value><DataTemplate>
+        <DockPanel>
+          <Button DockPanel.Dock="Right" Content="Удалить" Click="RemoveException" Padding="8,3" MinHeight="24" FontSize="12" Margin="6,0,0,0"/>
+          <TextBlock Text="{Binding}" ToolTip="{Binding}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
+        </DockPanel>
+      </DataTemplate></Setter.Value></Setter>
+    </Style>
   </Window.Resources>
   <DockPanel>
     <Border DockPanel.Dock="Top" Background="#193442" Padding="20,12">
@@ -142,6 +156,7 @@
             </CheckBox.Template>
           </CheckBox>
           <TextBlock x:Name="RoutingSummary" Margin="0,8,0,14" TextWrapping="Wrap" Foreground="#405B65" LineHeight="20"/>
+          <Button Content="Настроить сайты и приложения" Click="OpenExceptions" HorizontalAlignment="Left" Margin="0,0,0,14"/>
           <Border BorderBrush="#D6DFE2" BorderThickness="0,1,0,0" Padding="0,12,0,0">
             <TextBlock x:Name="Coverage" TextWrapping="Wrap" FontSize="13" Foreground="#405B65"/>
           </Border>
@@ -153,6 +168,36 @@
           <TextBlock x:Name="ProfileState" VerticalAlignment="Center" Foreground="#324C59" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
         </DockPanel>
       </StackPanel></ScrollViewer></TabItem>
+      <TabItem x:Name="ExceptionsPage" Header="_Исключения">
+        <Grid Margin="24,16" MaxWidth="940">
+          <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/>
+          </Grid.RowDefinitions>
+          <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="24"/><ColumnDefinition/></Grid.ColumnDefinitions>
+          <TextBlock Text="Сайты без прокси" FontSize="19" FontWeight="SemiBold"/>
+          <TextBlock Grid.Column="2" Text="Приложения без прокси" FontSize="19" FontWeight="SemiBold"/>
+          <TextBlock Grid.Row="1" Margin="0,6,0,12" Foreground="#405B65" TextWrapping="Wrap"
+                     Text="Вставьте ссылку или домен. Правило действует и для поддоменов."/>
+          <TextBlock Grid.Row="1" Grid.Column="2" Margin="0,6,0,12" Foreground="#405B65" TextWrapping="Wrap"
+                     Text="Выберите файл или введите имя процесса, например Telegram.exe."/>
+          <DockPanel Grid.Row="2" Margin="0,0,0,10">
+            <Button x:Name="AddSite" DockPanel.Dock="Right" Content="Добавить" Margin="6,0,0,0" Click="AddSiteClick"/>
+            <TextBox x:Name="SiteInput" AutomationProperties.Name="Домен или ссылка" KeyDown="ExceptionKeyDown"/>
+          </DockPanel>
+          <DockPanel Grid.Row="2" Grid.Column="2" Margin="0,0,0,10">
+            <Button x:Name="AddApp" DockPanel.Dock="Right" Content="Добавить" Margin="6,0,0,0" Click="AddAppClick"/>
+            <Button DockPanel.Dock="Right" Content="Файл…" Padding="9,5" Margin="6,0,0,0" Click="BrowseApps" ToolTip="Выбрать один или несколько файлов .exe"/>
+            <TextBox x:Name="AppInput" AutomationProperties.Name="Имя или путь к EXE" KeyDown="ExceptionKeyDown"/>
+          </DockPanel>
+          <ListBox Grid.Row="3" x:Name="SiteList" Style="{StaticResource ExceptionList}" AutomationProperties.Name="Сайты без прокси"/>
+          <ListBox Grid.Row="3" Grid.Column="2" x:Name="AppList" Style="{StaticResource ExceptionList}" AutomationProperties.Name="Приложения без прокси"/>
+          <DockPanel Grid.Row="4" Grid.ColumnSpan="3" Margin="0,14,0,0">
+            <Button x:Name="SaveExceptions" Background="#006A60" Foreground="White" Content="Сохранить" Click="SaveExceptionsClick" Margin="0,0,14,0"/>
+            <TextBlock x:Name="ExceptionState" TextWrapping="Wrap" VerticalAlignment="Center" Foreground="#405B65" AutomationProperties.LiveSetting="Polite"/>
+          </DockPanel>
+        </Grid>
+      </TabItem>
     </TabControl>
   </DockPanel>
 </Window>
