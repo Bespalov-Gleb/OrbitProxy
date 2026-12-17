@@ -42,7 +42,7 @@ public partial class MainWindow : Window
                 Host.Text = p.Host; Port.Text = p.Port.ToString(); User.Text = p.User; Secret.Password = p.Password;
                 BypassDomains.IsChecked = p.BypassRussianDomains;
                 foreach (var site in p.DirectSites) SiteList.Items.Add(site);
-                foreach (var app in p.DirectApps) AppList.Items.Add(app);
+                appRules.AddRange(p.DirectApps);
                 ProfileState.Text = "Сохранённый профиль загружен.";
             }
         } catch (Exception e) { ProfileState.Text = Notice.Text = "Не удалось прочитать профиль. " + e.Message; }
@@ -53,6 +53,8 @@ public partial class MainWindow : Window
         Kind.SelectionChanged += ProfileEdited;
         BypassDomains.Checked += RoutingEdited;
         BypassDomains.Unchecked += RoutingEdited;
+        Pages.SelectionChanged += ExceptionsSelected;
+        RefreshAppList();
         UpdateCoverage();
         UpdateEmptyState();
         Closed += (_, _) => Stop();
@@ -139,7 +141,7 @@ public partial class MainWindow : Window
         RoutingSummary.Text = (BypassDomains.IsChecked == true
             ? "Домены .ru и .рф открываются напрямую."
             : "Обход для зон .ru и .рф выключен.") +
-            $"\nСвои исключения — сайтов {SiteList.Items.Count}, приложений {AppList.Items.Count}.";
+            $"\nСвои исключения — сайтов {SiteList.Items.Count}, приложений {appRules.Count}.";
     }
 
     private Profile ReadProfile()
@@ -155,13 +157,12 @@ public partial class MainWindow : Window
         return new Profile(Protocol, host, port, User.Text, Secret.Password) {
             BypassRussianDomains = BypassDomains.IsChecked == true,
             DirectSites = SiteList.Items.Cast<string>().ToArray(),
-            DirectApps = AppList.Items.Cast<string>().ToArray()
+            DirectApps = appRules.ToArray()
         };
     }
     private Profile? SaveProfile()
     {
-        if (!string.IsNullOrWhiteSpace(SiteInput.Text) && !AddException(SiteInput) ||
-            !string.IsNullOrWhiteSpace(AppInput.Text) && !AddException(AppInput)) {
+        if (!string.IsNullOrWhiteSpace(SiteInput.Text) && !AddException(SiteInput)) {
             ExceptionsPage.IsSelected = true;
             return null;
         }

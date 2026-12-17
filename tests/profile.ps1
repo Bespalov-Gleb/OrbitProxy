@@ -68,11 +68,13 @@ try {
     }
     $path = 'C:\Program Files (x86)\Reader [1]+\View.exe'
     $third.FindName('AppInput').Text = '"' + $path + '"'
+    Click-Button $third 'AddApp'
+    $third.FindName('AppInput').Text = 'search text must never become a rule'
     Click-Button $third 'SaveExceptions'
     $fourth = $ctor.Invoke([string[]]@($file))
     $saved = $read.Invoke($fourth, @())
     if (($saved.DirectSites -join ',') -cne 'example.com,пример.рф' -or
-        ($saved.DirectApps -join ',') -cne "Reader.exe,$path" -or $saved.BypassRussianDomains -or
+        ($saved.DirectApps -join ',') -cne "$path,Reader.exe" -or $saved.BypassRussianDomains -or
         $saved.Password -ne 'test-only-password') { throw 'Failed to normalize or save exceptions' }
     $raw = $saved.Configuration([Net.IPAddress]::Loopback)
     $raw | & (Join-Path $BuildDirectory 'engine/sing-box.exe') check -c stdin
@@ -85,6 +87,37 @@ try {
     if ($appsOnly.dns.rules.Count -or 'direct' -notin $appsOnly.outbounds.tag -or
         $appsOnly.route.rules[1].outbound -ne 'direct') { throw 'App-only exclusions failed' }
     Write-Output 'Custom site and application exceptions OK'
+    $dispatcher = [Windows.Threading.Dispatcher]::CurrentDispatcher
+    $previousContext = [Threading.SynchronizationContext]::Current
+    try {
+        [Threading.SynchronizationContext]::SetSynchronizationContext([Windows.Threading.DispatcherSynchronizationContext]::new($dispatcher))
+        $fourth.FindName('ExceptionsPage').IsSelected = $true
+    } finally { [Threading.SynchronizationContext]::SetSynchronizationContext($previousContext) }
+    $timeout = [DateTime]::UtcNow.AddSeconds(20)
+    while (!$fourth.FindName('RefreshApps').IsEnabled) {
+        if ([DateTime]::UtcNow -gt $timeout) { throw 'Application scan timed out' }
+        $dispatcher.Invoke([Action]{}, [Windows.Threading.DispatcherPriority]::ApplicationIdle)
+        Start-Sleep -Milliseconds 20
+    }
+    $list = $fourth.FindName('AppList')
+    $running = @($list.Items | Where-Object { !$_.Excluded })
+    if (!$running.Count -or $running.Count -ne @($running.Rule | Sort-Object -Unique).Count) {
+        throw 'Running applications missing or duplicated'
+    }
+    if (!$list.Items[0].Excluded -or !$list.Items[1].Excluded) { throw 'Saved apps should be first' }
+    $pick = $running[0]
+    $fourth.FindName('AppInput').Text = $pick.Rule.ToUpperInvariant()
+    if ($list.Items.Count -ne 1 -or $list.Items[0].Rule -ne $pick.Rule) { throw 'Application search failed' }
+    $toggle = $windowType.GetMethod('ToggleApp', [Reflection.BindingFlags]'NonPublic,Instance')
+    $button = [Windows.Controls.Button]::new()
+    $button.DataContext = $pick
+    $toggle.Invoke($fourth, @($button, [Windows.RoutedEventArgs]::new()))
+    if (!$list.Items[0].Excluded -or $list.Items[0].Rule -ne $pick.Rule -or
+        $read.Invoke($fourth, @()).DirectApps.Count -ne 3) { throw 'App selection failed' }
+    $button.DataContext = $list.Items[0]
+    $toggle.Invoke($fourth, @($button, [Windows.RoutedEventArgs]::new()))
+    if (($read.Invoke($fourth, @()).DirectApps -join ',') -cne "$path,Reader.exe") { throw 'App removal failed' }
+    Write-Output "Scan, search, selection and removal OK ($($running.Count) unique programs)"
     $legacy = '{"Type":"HTTP","Host":"localhost","Port":3128,"User":"","Password":""}'
     $encrypted = [Security.Cryptography.ProtectedData]::Protect([Text.Encoding]::UTF8.GetBytes($legacy), $null, 'CurrentUser')
     [IO.File]::WriteAllBytes($file, $encrypted)

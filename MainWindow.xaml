@@ -176,22 +176,77 @@
           </Grid.RowDefinitions>
           <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="24"/><ColumnDefinition/></Grid.ColumnDefinitions>
           <TextBlock Text="Сайты без прокси" FontSize="19" FontWeight="SemiBold"/>
-          <TextBlock Grid.Column="2" Text="Приложения без прокси" FontSize="19" FontWeight="SemiBold"/>
+          <DockPanel Grid.Column="2">
+            <Button x:Name="RefreshApps" DockPanel.Dock="Right" Padding="6,2" MinHeight="24" FontFamily="Segoe MDL2 Assets"
+                    Content="&#xE72C;" Click="ReloadApps" ToolTip="Обновить список запущенных программ" AutomationProperties.Name="Обновить список программ"/>
+            <TextBlock Text="Приложения без прокси" FontSize="19" FontWeight="SemiBold"/>
+          </DockPanel>
           <TextBlock Grid.Row="1" Margin="0,6,0,12" Foreground="#405B65" TextWrapping="Wrap"
                      Text="Вставьте ссылку или домен. Правило действует и для поддоменов."/>
           <TextBlock Grid.Row="1" Grid.Column="2" Margin="0,6,0,12" Foreground="#405B65" TextWrapping="Wrap"
-                     Text="Выберите файл или введите имя процесса, например Telegram.exe."/>
+                     Text="Выберите запущенную программу или добавьте файл .exe."/>
           <DockPanel Grid.Row="2" Margin="0,0,0,10">
             <Button x:Name="AddSite" DockPanel.Dock="Right" Content="Добавить" Margin="6,0,0,0" Click="AddSiteClick"/>
             <TextBox x:Name="SiteInput" AutomationProperties.Name="Домен или ссылка" KeyDown="ExceptionKeyDown"/>
           </DockPanel>
           <DockPanel Grid.Row="2" Grid.Column="2" Margin="0,0,0,10">
-            <Button x:Name="AddApp" DockPanel.Dock="Right" Content="Добавить" Margin="6,0,0,0" Click="AddAppClick"/>
+            <Button x:Name="AddApp" DockPanel.Dock="Right" Content="Добавить" Padding="10,5" Margin="6,0,0,0" Click="AddAppClick" ToolTip="Добавить введённое имя .exe или полный путь"/>
             <Button DockPanel.Dock="Right" Content="Файл…" Padding="9,5" Margin="6,0,0,0" Click="BrowseApps" ToolTip="Выбрать один или несколько файлов .exe"/>
-            <TextBox x:Name="AppInput" AutomationProperties.Name="Имя или путь к EXE" KeyDown="ExceptionKeyDown"/>
+            <Grid>
+              <TextBox x:Name="AppInput" Padding="8,5,26,5" AutomationProperties.Name="Поиск по программам, имя или путь к EXE"
+                       TextChanged="FilterApps" KeyDown="ExceptionKeyDown"/>
+              <TextBlock Foreground="#536976" Margin="9,0" VerticalAlignment="Center" Text="Поиск или имя .exe" IsHitTestVisible="False" TextTrimming="CharacterEllipsis">
+                <TextBlock.Style><Style TargetType="TextBlock">
+                  <Setter Property="Visibility" Value="Collapsed"/>
+                  <Style.Triggers><DataTrigger Binding="{Binding Text, ElementName=AppInput}" Value="">
+                    <Setter Property="Visibility" Value="Visible"/>
+                  </DataTrigger></Style.Triggers>
+                </Style></TextBlock.Style>
+              </TextBlock>
+              <Button x:Name="ClearSearch" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,3,0" MinHeight="22"
+                      Content="×" Padding="6,0" Background="Transparent" Click="ClearAppSearch" ToolTip="Очистить поиск" AutomationProperties.Name="Очистить поиск"/>
+            </Grid>
           </DockPanel>
           <ListBox Grid.Row="3" x:Name="SiteList" Style="{StaticResource ExceptionList}" AutomationProperties.Name="Сайты без прокси"/>
-          <ListBox Grid.Row="3" Grid.Column="2" x:Name="AppList" Style="{StaticResource ExceptionList}" AutomationProperties.Name="Приложения без прокси"/>
+          <Grid Grid.Row="3" Grid.Column="2">
+            <ListBox x:Name="AppList" Style="{StaticResource ExceptionList}" AutomationProperties.Name="Исключения и запущенные программы"
+                     ScrollViewer.CanContentScroll="True" VirtualizingPanel.ScrollUnit="Pixel" TextSearch.TextPath="Title">
+              <ListBox.ItemTemplate>
+                <DataTemplate>
+                  <DockPanel ToolTip="{Binding Rule}">
+                    <Button DockPanel.Dock="Right" Click="ToggleApp" VerticalAlignment="Center" Margin="6,0,0,0"
+                            MinHeight="26" Padding="8,3" FontSize="12" MinWidth="82">
+                      <Button.Style><Style TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+                        <Setter Property="Content" Value="Исключить"/>
+                        <Style.Triggers><DataTrigger Binding="{Binding Excluded}" Value="True">
+                          <Setter Property="Content" Value="Убрать"/>
+                          <Setter Property="ToolTip" Value="Убрать из исключений"/>
+                          <Setter Property="Background" Value="#D9F1EC"/>
+                          <Setter Property="Foreground" Value="#005A50"/>
+                        </DataTrigger></Style.Triggers>
+                      </Style></Button.Style>
+                    </Button>
+                    <Grid Width="24" Height="24" Margin="0,0,9,0">
+                      <TextBlock FontFamily="Segoe MDL2 Assets" FontSize="19" Text="&#xE737;" Foreground="#56737F" VerticalAlignment="Center" HorizontalAlignment="Center">
+                        <TextBlock.Style><Style TargetType="TextBlock">
+                          <Setter Property="Visibility" Value="Collapsed"/>
+                          <Style.Triggers><DataTrigger Binding="{Binding Icon}" Value="{x:Null}">
+                            <Setter Property="Visibility" Value="Visible"/>
+                          </DataTrigger></Style.Triggers>
+                        </Style></TextBlock.Style>
+                      </TextBlock>
+                      <Image Source="{Binding Icon}" RenderOptions.BitmapScalingMode="HighQuality"/>
+                    </Grid>
+                    <StackPanel>
+                      <TextBlock Text="{Binding Title}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
+                      <TextBlock Text="{Binding Detail}" FontSize="12" Foreground="#405B65" TextTrimming="CharacterEllipsis"/>
+                    </StackPanel>
+                  </DockPanel>
+                </DataTemplate>
+              </ListBox.ItemTemplate>
+            </ListBox>
+            <TextBlock x:Name="AppListHint" TextWrapping="Wrap" TextAlignment="Center" VerticalAlignment="Center" Foreground="#405B65" Margin="16" IsHitTestVisible="False"/>
+          </Grid>
           <DockPanel Grid.Row="4" Grid.ColumnSpan="3" Margin="0,14,0,0">
             <Button x:Name="SaveExceptions" Background="#006A60" Foreground="White" Content="Сохранить" Click="SaveExceptionsClick" Margin="0,0,14,0"/>
             <TextBlock x:Name="ExceptionState" TextWrapping="Wrap" VerticalAlignment="Center" Foreground="#405B65" AutomationProperties.LiveSetting="Polite"/>
